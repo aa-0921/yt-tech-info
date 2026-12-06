@@ -17,11 +17,17 @@ on:
         description: "台本への編集方針メモ (続編の切り口など)"
         required: false
         type: string
+      dry_run:
+        description: "true なら publish せず、動画とサムネを artifact に残す（検証用）"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # まとめ回は 15〜17 分尺で render 50〜70 分。失敗時に通常回を走らせ直す分を含む
+    timeout-minutes: 240
     # tiktok_publish が TikTok 用動画を tiktok-media ブランチへ push するため
     permissions:
       contents: write
@@ -62,9 +68,28 @@ jobs:
       - name: Generate SFX assets
         run: python scripts/download_sfx.py
 
+      - name: Decide channel
+        run: |
+          # schedule 起動はまとめ回の日だけ github-trending-compile。手動実行は入力どおり
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            CH=$(python scripts/gt_run_kind.py)
+          else
+            CH="${{ inputs.channel_id || 'github-trending' }}"
+          fi
+          echo "CHANNEL_ID=$CH" >> "$GITHUB_ENV"
+          if [ "$CH" = "github-trending-compile" ]; then
+            echo "IS_COMPILE=true" >> "$GITHUB_ENV"
+            echo "REMOTION_CONCURRENCY=4" >> "$GITHUB_ENV"
+            echo "REMOTION_RENDER_TIMEOUT_SEC=7200" >> "$GITHUB_ENV"
+          else
+            echo "IS_COMPILE=false" >> "$GITHUB_ENV"
+          fi
+
       - name: Run pipeline
+        id: run
+        # まとめ回の本番だけ失敗を握って通常回へフォールバックする（dry-run では失敗をそのまま出す）
+        continue-on-error: ${{ env.IS_COMPILE == 'true' && !inputs.dry_run }}
         env:
-          CHANNEL_ID: ${{ inputs.channel_id || 'github-trending' }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
@@ -75,16 +100,53 @@ jobs:
           PIXAZO_API_KEY: ${{ secrets.PIXAZO_API_KEY }}
           GT_PIN_REPOS: ${{ inputs.pin_repos }}
           GT_EDITOR_NOTE: ${{ inputs.editor_note }}
-        run: python cli.py run "$CHANNEL_ID"
+        run: python cli.py run "$CHANNEL_ID" ${{ inputs.dry_run && '--dry-run' || '' }}
+
+      - name: Fallback to daily run
+        # まとめ回が失敗し、まだ投稿していない（compile の history が変わっていない）ときだけ通常回で枠を埋める
+        id: fallback
+        if: ${{ steps.run.outcome == 'failure' && env.IS_COMPILE == 'true' && !inputs.dry_run }}
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YT_GITHUB_TRENDING_CLIENT_ID: ${{ secrets.YT_GITHUB_TRENDING_CLIENT_ID }}
+          YT_GITHUB_TRENDING_CLIENT_SECRET: ${{ secrets.YT_GITHUB_TRENDING_CLIENT_SECRET }}
+          YT_GITHUB_TRENDING_REFRESH_TOKEN: ${{ secrets.YT_GITHUB_TRENDING_REFRESH_TOKEN }}
+          PIXAZO_API_KEY: ${{ secrets.PIXAZO_API_KEY }}
+          GT_PIN_REPOS: ${{ inputs.pin_repos }}
+          GT_EDITOR_NOTE: ${{ inputs.editor_note }}
+        run: |
+          if git diff --quiet -- channels/github-trending-compile/history.json; then
+            python cli.py run github-trending
+            echo "CHANNEL_ID=github-trending" >> "$GITHUB_ENV"
+          else
+            echo "compile は投稿済みのためフォールバックしない"
+            exit 1
+          fi
+
+      - name: Upload dry-run outputs
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dryrun-${{ env.CHANNEL_ID }}-${{ github.run_id }}
+          path: |
+            /tmp/yt-auto-*/output.mp4
+            /tmp/yt-auto-*/thumb*.png
+          retention-days: 7
+          if-no-files-found: warn
 
       - name: Persist history
-        env:
-          CHANNEL_ID: ${{ inputs.channel_id || 'github-trending' }}
+        if: ${{ !inputs.dry_run }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           # variation_history.json も追加 (sequential pick の AB test 状態を runner 間で維持するため)
-          git add "channels/${CHANNEL_ID}/history.json" "channels/${CHANNEL_ID}/variation_history.json"
+          for f in channels/github-trending/history.json channels/github-trending/variation_history.json \
+                   channels/github-trending-compile/history.json channels/github-trending-compile/variation_history.json; do
+            [ -f "$f" ] && git add "$f"
+          done
           # cli.py 実行中に他のファイルが modified 状態になることがあるため
           # --autostash で git pull --rebase が unstaged 変更で失敗しないようにする
           git diff --staged --quiet || (git commit -m "chore: update ${CHANNEL_ID} history" && git pull --rebase --autostash && git push)
@@ -93,7 +155,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: debug-${{ inputs.channel_id || 'github-trending' }}-${{ github.run_id }}
+          name: debug-${{ env.CHANNEL_ID }}-${{ github.run_id }}
           path: /tmp/yt-auto-*
           retention-days: 3
           if-no-files-found: ignore
