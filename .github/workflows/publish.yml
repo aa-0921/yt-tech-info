@@ -100,6 +100,8 @@ jobs:
           PIXAZO_API_KEY: ${{ secrets.PIXAZO_API_KEY }}
           GT_PIN_REPOS: ${{ inputs.pin_repos }}
           GT_EDITOR_NOTE: ${{ inputs.editor_note }}
+          # 読み上げ文とアクセントを残す（アクセント辞書の週次比較用）
+          TTS_LINES_DIR: /tmp/tts-lines
         run: python cli.py run "$CHANNEL_ID" ${{ inputs.dry_run && '--dry-run' || '' }}
 
       - name: Fallback to daily run
@@ -117,6 +119,8 @@ jobs:
           PIXAZO_API_KEY: ${{ secrets.PIXAZO_API_KEY }}
           GT_PIN_REPOS: ${{ inputs.pin_repos }}
           GT_EDITOR_NOTE: ${{ inputs.editor_note }}
+          # 読み上げ文とアクセントを残す（アクセント辞書の週次比較用）
+          TTS_LINES_DIR: /tmp/tts-lines
         run: |
           if git diff --quiet -- channels/github-trending-compile/history.json; then
             python cli.py run github-trending
@@ -158,4 +162,14 @@ jobs:
           name: debug-${{ env.CHANNEL_ID }}-${{ github.run_id }}
           path: /tmp/yt-auto-*
           retention-days: 3
+          if-no-files-found: ignore
+
+      - name: Upload tts lines
+        # 本番で読ませた文とアクセント。手元の scripts/accent_weekly.py がスズキクンと比べる
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tts-lines-${{ env.CHANNEL_ID }}-${{ github.run_id }}
+          path: /tmp/tts-lines/*.json
+          retention-days: 30
           if-no-files-found: ignore
