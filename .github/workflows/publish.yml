@@ -3,6 +3,10 @@ on:
   schedule:
     # 06:07 JST。cron は 3〜10h 遅れるため前倒しし、公開は engine 側の publishAt（19:00 JST）で揃える
     - cron: "7 21 * * *"
+    # 12 月は最大約 24h 遅れ、長尺 0 本の日と 2 本の日が出た。予備として 11:07・15:07 JST にも起動し、
+    # slot ジョブ（engine の scripts/gt_slot_done.py）が今日の長尺を投稿済みと判定したら何もしない
+    - cron: "7 2 * * *"
+    - cron: "7 6 * * *"
   workflow_dispatch:
     inputs:
       channel_id:
@@ -23,8 +27,38 @@ on:
         default: false
         type: boolean
 
+# schedule 起動どうしは順番待ちにする（前の run が history を push してから次が判定する）。
+# 待ちが重なったら古い待ちは取り消される（同じ schedule なので困らない）。手動実行は run ごとに別枠で、取り消されない
+concurrency:
+  group: publish-${{ github.event_name == 'schedule' && 'schedule' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
+  slot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - name: Checkout engine (private)
+        uses: actions/checkout@v4
+        with:
+          repository: aa-0921/youtube-auto-engine
+          token: ${{ secrets.ENGINE_REPO_TOKEN }}
+
+      - name: Check today's slot
+        id: check
+        # schedule 起動だけ、今日（JST）の長尺が投稿済みなら go=false。手動実行は常に go=true。
+        # API が使えないときは history.json だけで判定し、判定できなければ実行する
+        env:
+          YT_GITHUB_TRENDING_CLIENT_ID: ${{ secrets.YT_GITHUB_TRENDING_CLIENT_ID }}
+          YT_GITHUB_TRENDING_CLIENT_SECRET: ${{ secrets.YT_GITHUB_TRENDING_CLIENT_SECRET }}
+          YT_GITHUB_TRENDING_REFRESH_TOKEN: ${{ secrets.YT_GITHUB_TRENDING_REFRESH_TOKEN }}
+        run: python3 scripts/gt_slot_done.py --event "${{ github.event_name }}"
+
   publish:
+    needs: slot
+    if: ${{ needs.slot.outputs.go == 'true' }}
     runs-on: ubuntu-latest
     # まとめ回は 15〜17 分尺で render 50〜70 分。失敗時に通常回を走らせ直す分を含む
     timeout-minutes: 240
