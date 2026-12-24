@@ -207,3 +207,115 @@ jobs:
           path: /tmp/tts-lines/*.json
           retention-days: 30
           if-no-files-found: ignore
+
+  # 1日2本目（2026-12-27〜2027-01-04 だけ。題材は engine/gt_second_slot.py）。1本目が出た後に続けて作る。
+  # 1本目が投稿済みで飛ばされた起動でも、2本目がまだなら作る（前の起動で2本目が失敗したときのやり直し）
+  slot2:
+    needs: [slot, publish]
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - name: Checkout engine (private)
+        uses: actions/checkout@v4
+        with:
+          repository: aa-0921/youtube-auto-engine
+          token: ${{ secrets.ENGINE_REPO_TOKEN }}
+
+      - name: Check second slot
+        id: check
+        env:
+          YT_GITHUB_TRENDING_CLIENT_ID: ${{ secrets.YT_GITHUB_TRENDING_CLIENT_ID }}
+          YT_GITHUB_TRENDING_CLIENT_SECRET: ${{ secrets.YT_GITHUB_TRENDING_CLIENT_SECRET }}
+          YT_GITHUB_TRENDING_REFRESH_TOKEN: ${{ secrets.YT_GITHUB_TRENDING_REFRESH_TOKEN }}
+        run: python3 scripts/gt_slot2.py --event "${{ github.event_name }}"
+
+  second:
+    needs: slot2
+    if: ${{ !cancelled() && needs.slot2.outputs.go == 'true' }}
+    runs-on: ubuntu-latest
+    # 20時までに始めるので、日付をまたがない長さで打ち切る
+    timeout-minutes: 180
+    services:
+      voicevox:
+        image: voicevox/voicevox_engine:cpu-0.25.1
+        ports:
+          - 50021:50021
+    steps:
+      - name: Checkout engine (private)
+        uses: actions/checkout@v4
+        with:
+          repository: aa-0921/youtube-auto-engine
+          token: ${{ secrets.ENGINE_REPO_TOKEN }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          playwright install-deps chromium
+          playwright install chromium
+          cd remotion && npm ci
+
+      - name: Generate SFX assets
+        run: python scripts/download_sfx.py
+
+      - name: Run pipeline
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YT_GITHUB_TRENDING_CLIENT_ID: ${{ secrets.YT_GITHUB_TRENDING_CLIENT_ID }}
+          YT_GITHUB_TRENDING_CLIENT_SECRET: ${{ secrets.YT_GITHUB_TRENDING_CLIENT_SECRET }}
+          YT_GITHUB_TRENDING_REFRESH_TOKEN: ${{ secrets.YT_GITHUB_TRENDING_REFRESH_TOKEN }}
+          PIXAZO_API_KEY: ${{ secrets.PIXAZO_API_KEY }}
+          GT_SLOT: "2"
+          # 読み上げ文とアクセントを残す（アクセント辞書の週次比較用）
+          TTS_LINES_DIR: /tmp/tts-lines
+        run: python cli.py run github-trending
+
+      - name: Persist history
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # variation_history.json も追加 (sequential pick の AB test 状態を runner 間で維持するため)
+          for f in channels/github-trending/history.json channels/github-trending/variation_history.json; do
+            [ -f "$f" ] && git add "$f"
+          done
+          # cli.py 実行中に他のファイルが modified 状態になることがあるため
+          # --autostash で git pull --rebase が unstaged 変更で失敗しないようにする
+          git diff --staged --quiet || (git commit -m "chore: update github-trending history (2本目)" && git pull --rebase --autostash && git push)
+
+      - name: Upload debug artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-second-${{ github.run_id }}
+          path: /tmp/yt-auto-*
+          retention-days: 3
+          if-no-files-found: ignore
+
+      - name: Upload tts lines
+        # 本番で読ませた文とアクセント。手元の scripts/accent_weekly.py がスズキクンと比べる
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tts-lines-second-${{ github.run_id }}
+          path: /tmp/tts-lines/*.json
+          retention-days: 30
+          if-no-files-found: ignore
