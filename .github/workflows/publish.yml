@@ -116,7 +116,7 @@ jobs:
           if [ "$CH" = "github-trending-compile" ]; then
             echo "IS_COMPILE=true" >> "$GITHUB_ENV"
             echo "REMOTION_CONCURRENCY=4" >> "$GITHUB_ENV"
-            echo "REMOTION_RENDER_TIMEOUT_SEC=10800" >> "$GITHUB_ENV"
+            echo "REMOTION_RENDER_TIMEOUT_SEC=14400" >> "$GITHUB_ENV"
           else
             echo "IS_COMPILE=false" >> "$GITHUB_ENV"
           fi
