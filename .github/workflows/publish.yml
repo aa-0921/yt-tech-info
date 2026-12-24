@@ -44,6 +44,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: aa-0921/youtube-auto-engine
+          ref: feat/gt-long30
           token: ${{ secrets.ENGINE_REPO_TOKEN }}
 
       - name: Check today's slot
@@ -61,7 +62,7 @@ jobs:
     if: ${{ needs.slot.outputs.go == 'true' }}
     runs-on: ubuntu-latest
     # まとめ回は 15〜17 分尺で render 50〜70 分。失敗時に通常回を走らせ直す分を含む
-    timeout-minutes: 240
+    timeout-minutes: 330
     # tiktok_publish が TikTok 用動画を tiktok-media ブランチへ push するため
     permissions:
       contents: write
@@ -75,6 +76,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: aa-0921/youtube-auto-engine
+          ref: feat/gt-long30
           token: ${{ secrets.ENGINE_REPO_TOKEN }}
 
       - name: Setup Python
@@ -114,7 +116,7 @@ jobs:
           if [ "$CH" = "github-trending-compile" ]; then
             echo "IS_COMPILE=true" >> "$GITHUB_ENV"
             echo "REMOTION_CONCURRENCY=4" >> "$GITHUB_ENV"
-            echo "REMOTION_RENDER_TIMEOUT_SEC=7200" >> "$GITHUB_ENV"
+            echo "REMOTION_RENDER_TIMEOUT_SEC=10800" >> "$GITHUB_ENV"
           else
             echo "IS_COMPILE=false" >> "$GITHUB_ENV"
           fi
@@ -135,8 +137,9 @@ jobs:
           GT_PIN_REPOS: ${{ inputs.pin_repos }}
           GT_EDITOR_NOTE: ${{ inputs.editor_note }}
           # 読み上げ文とアクセントを残す（アクセント辞書の週次比較用）
+          GT_COMPILE_CATEGORY: local30
           TTS_LINES_DIR: /tmp/tts-lines
-        run: python cli.py run "$CHANNEL_ID" ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: python cli.py run "$CHANNEL_ID" --dry-run
 
       - name: Fallback to daily run
         # まとめ回が失敗し、まだ投稿していない（compile の history が変わっていない）ときだけ通常回で枠を埋める
